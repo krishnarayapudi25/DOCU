@@ -1,152 +1,71 @@
 """
-Agent State Definition for DuCO-Agent.
+Agent State for DuCO-Agent.
 
-Defines the central TypedDict that flows through the LangGraph state machine.
-All agents read from and write to this shared state.
+The AgentState TypedDict is the single source of truth passed between
+all nodes in the LangGraph. Every agent reads from and writes to this
+shared state, enabling:
+
+- Tool results to flow between agents
+- The router to make dynamic decisions based on accumulated data
+- The validator to identify failures and set retry targets
+- State-driven conditional routing (not hardcoded sequences)
 """
 
-from __future__ import annotations
-
-import operator
-from typing import Annotated, Any, Optional, TypedDict
-
+from typing import Annotated, Any, Sequence
+from typing_extensions import TypedDict
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
 
 class AgentState(TypedDict):
     """
-    Central state shared across all LangGraph nodes.
+    Shared state for the DuCO-Agent pipeline.
 
-    Each agent reads relevant fields and returns updates.
-    The `messages` field uses add_messages reducer to append (not overwrite).
+    Every field serves a specific agentic purpose:
+    - messages: Conversation log (append-only via add_messages reducer)
+    - current_phase: What phase just completed (intake, coding, cob, etc.)
+    - next_step: Where the router should dispatch next (dynamic routing)
+    - retry_target: Specific component to retry on validation failure
+    - retry_count: How many retries have occurred (prevents infinite loops)
+    - validation_results: Per-check pass/fail with details for reflection
     """
 
-    # --- Conversation History ---
-    messages: Annotated[list[BaseMessage], add_messages]
+    # ── Conversation History ──
+    messages: Annotated[Sequence[BaseMessage], add_messages]
 
-    # --- Input Data ---
-    raw_documents: dict[str, str]
-    """
-    Raw file paths for input documents.
-    Keys: 'pt_invoice', 'mri_report', 'surgeon_estimate', 'user_query'
-    Values: Absolute file paths
-    """
+    # ── Input Documents ──
+    raw_documents: dict[str, str]       # {name: filepath}
 
-    # --- Intake Agent Output ---
-    extracted_data: dict[str, Any]
-    """
-    Structured data extracted from multi-modal inputs.
-    {
-        'user_intent': str,
-        'pt_invoice': {
-            'patient_name': str, 'clinic_name': str,
-            'line_items': [...], 'total': float, 'diagnosis': str
-        },
-        'mri_report': {
-            'patient_name': str, 'findings': str,
-            'impression': [...], 'icd10_codes': [...]
-        },
-        'surgeon_estimate': {
-            'patient_name': str, 'procedures': [...],
-            'total': float
-        }
-    }
-    """
+    # ── Extracted Data (from Intake Agent's tool use) ──
+    extracted_data: dict[str, Any]       # Vision/PDF extraction results
 
-    # --- Clinical Coding Agent Output ---
-    medical_codes: dict[str, Any]
-    """
-    Mapped CPT and ICD-10 codes.
-    {
-        'priya_claims': [
-            {'description': str, 'cpt_code': str, 'icd10_code': str, 'amount': float}
-        ],
-        'aarav_claims': [
-            {'description': str, 'cpt_code': str, 'icd10_code': str, 'amount': float}
-        ],
-        'preauth_required': {'aarav': [...], 'priya': [...]}
-    }
-    """
+    # ── Medical Codes (from Clinical Coding Agent's tool use) ──
+    medical_codes: dict[str, Any]        # CPT/ICD-10 mappings
 
-    # --- COB Adjudicator Output ---
-    cob_determination: dict[str, Any]
-    """
-    Primary/secondary determination results.
-    {
-        'aarav_surgery': {'primary': 'Plan B', 'secondary': 'Plan A', 'reason': str},
-        'priya_pt': {'primary': 'Plan A', 'secondary': 'Plan B', 'reason': str}
-    }
-    """
+    # ── COB Results (from COB Adjudicator) ──
+    cob_determination: dict[str, Any]    # Primary/secondary determination
+    financial_breakdown: dict[str, Any]  # Full payout calculations
 
-    financial_breakdown: dict[str, Any]
-    """
-    Calculated financial breakdown.
-    {
-        'aarav_surgery': {
-            'total_billed': float,
-            'primary_claim': {...},
-            'secondary_claim': {...},
-            'final_patient_oop': float
-        },
-        'priya_pt': {
-            'total_billed': float,
-            'primary_claim': {...},
-            'secondary_claim': {...},
-            'final_patient_oop': float
-        },
-        'family_total_oop': float,
-        'optimization_notes': str
-    }
-    """
+    # ── Generated Outputs ──
+    preauth_letters: dict[str, str]      # {name: letter_text}
+    preauth_letter_paths: dict[str, str] # {name: pdf_path}
+    cost_flow_visual: str                # Mermaid diagram
+    cost_flow_chart_path: str            # Plotly HTML path
+    audio_briefing_path: str             # TTS audio path
 
-    # --- Communications Agent Output ---
-    preauth_letters: dict[str, str]
-    """
-    Generated pre-authorization letters.
-    Keys: 'aarav_plan_b', 'aarav_plan_a', 'priya_plan_a', 'priya_plan_b'
-    Values: Letter text content
-    """
+    # ── Validation & Reflection ──
+    validation_results: dict[str, Any]   # Per-check results from validator
 
-    preauth_letter_paths: dict[str, str]
-    """PDF file paths for generated pre-auth letters."""
+    # ── Agentic Control Flow ──
+    current_phase: str                   # Phase that just completed
+    next_step: str                       # Router's dispatch decision
+    retry_target: str                    # Specific component to retry
+    retry_count: int                     # Retry counter (max 3)
 
-    cost_flow_visual: str
-    """Mermaid diagram string for cost flow visualization."""
-
-    cost_flow_chart_path: str
-    """Path to the Plotly chart HTML file."""
-
-    audio_briefing_path: str
-    """Path to the generated audio briefing MP3 file."""
-
-    # --- Validator Agent Output ---
-    validation_results: dict[str, Any]
-    """
-    Validation check results.
-    {
-        'math_check': {'passed': bool, 'details': str},
-        'code_check': {'passed': bool, 'details': str},
-        'letter_check': {'passed': bool, 'details': str},
-        'overall_passed': bool
-    }
-    """
-
-    # --- Control Flow ---
-    current_phase: str
-    """Current pipeline phase: 'intake', 'coding', 'cob', 'communications', 'validation', 'complete'"""
-
+    # ── HITL (auto-approved in CLI mode) ──
     hitl_pending: str
-    """Name of the HITL gate waiting for approval: 'financial_review', 'letter_review', or ''"""
-
     hitl_approved: bool
-    """Whether the current HITL gate has been approved."""
-
     hitl_feedback: str
-    """User feedback from HITL interaction."""
 
-    errors: Annotated[list[str], operator.add]
-    """Error accumulator — appends errors from any agent."""
-
-    retry_count: int
-    """Number of validation retry attempts."""
+    # ── Error Tracking ──
+    errors: list[str]
