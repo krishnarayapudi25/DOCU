@@ -101,6 +101,38 @@ Write the complete letter text. Be thorough and professional."""
     return response.content
 
 
+def _sanitize_for_reportlab(text: str) -> str:
+    """
+    Sanitize markdown text for ReportLab Paragraph XML.
+
+    Converts **bold** to <b>bold</b> with proper pairing,
+    strips all other markdown and unsafe XML characters.
+    """
+    import re
+
+    # Step 1: Convert paired **bold** markers to <b>bold</b>
+    text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
+
+    # Step 2: Remove any remaining single asterisks
+    text = text.replace('*', '')
+
+    # Step 3: Escape XML-unsafe characters (but not our <b> tags)
+    # Temporarily protect our <b> and </b> tags
+    text = text.replace('<b>', '%%BOPEN%%').replace('</b>', '%%BCLOSE%%')
+    text = text.replace('&', '&amp;')
+    text = text.replace('<', '&lt;').replace('>', '&gt;')
+    # Restore our bold tags
+    text = text.replace('%%BOPEN%%', '<b>').replace('%%BCLOSE%%', '</b>')
+
+    # Step 4: Final safety — ensure all <b> have matching </b>
+    open_count = text.count('<b>')
+    close_count = text.count('</b>')
+    if open_count != close_count:
+        text = text.replace('<b>', '').replace('</b>', '')
+
+    return text
+
+
 def save_letter_as_pdf(letter_text: str, filename: str) -> str:
     """
     Save a pre-authorization letter as a PDF document.
@@ -169,11 +201,8 @@ def save_letter_as_pdf(letter_text: str, filename: str) -> str:
             clean = para.lstrip("#").strip()
             story.append(Paragraph(clean, header_style))
         else:
-            # Clean up markdown formatting for PDF
-            clean = para.replace("**", "<b>").replace("*", "")
-            # Fix unclosed bold tags
-            if clean.count("<b>") % 2 != 0:
-                clean = clean.replace("<b>", "")
+            # Robust markdown → ReportLab XML cleanup
+            clean = _sanitize_for_reportlab(para)
             story.append(Paragraph(clean, body_style))
 
     try:
